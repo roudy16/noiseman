@@ -1,43 +1,37 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, sel};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSData, NSSize, NSString, ns_string};
+use objc2_foundation::{NSData, NSObject, NSSize, NSString, ns_string};
 use winit::event_loop::EventLoopProxy;
 
 use super::{Event, TrayState, description, send_or_log};
 
 const ICON: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/noiseman-menubar.png"));
 
-declare_class!(
+define_class!(
     /// The menu items' target: it only forwards their actions to the winit loop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NoisemanMenuTarget"]
+    #[ivars = EventLoopProxy<Event>]
     struct Target;
 
-    unsafe impl ClassType for Target {
-        type Super = objc2_foundation::NSObject;
-        type Mutability = mutability::MainThreadOnly;
-        const NAME: &'static str = "NoisemanMenuTarget";
-    }
-
-    impl DeclaredClass for Target {
-        type Ivars = EventLoopProxy<Event>;
-    }
-
-    unsafe impl Target {
-        #[method(toggleWindow:)]
+    impl Target {
+        #[unsafe(method(toggleWindow:))]
         fn toggle_window(&self, _: Option<&AnyObject>) {
             self.send(Event::ToggleWindow);
         }
 
-        #[method(toggleMute:)]
+        #[unsafe(method(toggleMute:))]
         fn toggle_mute(&self, _: Option<&AnyObject>) {
             self.send(Event::ToggleMute);
         }
 
-        #[method(quit:)]
+        #[unsafe(method(quit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             self.send(Event::Quit);
         }
@@ -79,7 +73,7 @@ pub fn spawn(proxy: EventLoopProxy<Event>, state: TrayState) {
 fn create(proxy: EventLoopProxy<Event>) -> Result<Tray, String> {
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(ICON)).ok_or("cannot decode its icon")?;
-    let target: Retained<Target> = unsafe { msg_send_id![super(mtm.alloc().set_ivars(proxy)), init] };
+    let target: Retained<Target> = unsafe { msg_send![super(mtm.alloc().set_ivars(proxy)), init] };
     let menu = NSMenu::new(mtm);
     let add = |title: &NSString, action| unsafe {
         let item = menu.addItemWithTitle_action_keyEquivalent(title, Some(action), ns_string!(""));
@@ -90,22 +84,20 @@ fn create(proxy: EventLoopProxy<Event>) -> Result<Tray, String> {
     let mute = add(ns_string!("Mute"), sel!(toggleMute:));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     add(ns_string!("Quit"), sel!(quit:));
-    unsafe {
-        // Drawn at 2x by tools/icons.py; a template image takes the menu bar's light or dark color.
-        let size = image.size();
-        image.setSize(NSSize::new(size.width / 2.0, size.height / 2.0));
-        image.setTemplate(true);
-        image.setAccessibilityDescription(Some(ns_string!("noiseman")));
-        let bar = NSStatusBar::systemStatusBar();
-        let item = bar.statusItemWithLength(NSVariableStatusItemLength);
-        let Some(button) = item.button(mtm) else {
-            bar.removeStatusItem(&item);
-            return Err("the status bar gave it no button".into());
-        };
-        button.setImage(Some(&image));
-        item.setMenu(Some(&menu));
-        Ok(Tray { item, button, toggle, mute, _target: target, last: None })
-    }
+    // Drawn at 2x by tools/icons.py; a template image takes the menu bar's light or dark color.
+    let size = image.size();
+    image.setSize(NSSize::new(size.width / 2.0, size.height / 2.0));
+    image.setTemplate(true);
+    image.setAccessibilityDescription(Some(ns_string!("noiseman")));
+    let bar = NSStatusBar::systemStatusBar();
+    let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+    let Some(button) = item.button(mtm) else {
+        bar.removeStatusItem(&item);
+        return Err("the status bar gave it no button".into());
+    };
+    button.setImage(Some(&image));
+    item.setMenu(Some(&menu));
+    Ok(Tray { item, button, toggle, mute, _target: target, last: None })
 }
 
 impl Tray {
@@ -114,16 +106,14 @@ impl Tray {
             return;
         }
         let tip = NSString::from_str(&format!("noiseman\n{}", description(state)));
-        unsafe {
-            self.toggle.setTitle(if state.shown { ns_string!("Hide window") } else { ns_string!("Show window") });
-            self.mute.setState(if state.muted { NSControlStateValueOn } else { NSControlStateValueOff });
-            self.button.setToolTip(Some(&tip));
-        }
+        self.toggle.setTitle(if state.shown { ns_string!("Hide window") } else { ns_string!("Show window") });
+        self.mute.setState(if state.muted { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.button.setToolTip(Some(&tip));
         if self.last.is_some_and(|l| l.shown != state.shown) {
-            let app = NSApplication::sharedApplication(MainThreadMarker::from(&*self.toggle));
+            let app = NSApplication::sharedApplication(self.toggle.mtm());
             // An accessory app is not activated by its menu, and keeps the focus after its last window closes.
             if state.shown {
-                unsafe { app.unhide(None) };
+                app.unhide(None);
                 #[allow(deprecated)] // NSApp.activate needs macOS 14.
                 app.activateIgnoringOtherApps(true);
             } else {
@@ -136,6 +126,6 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        unsafe { NSStatusBar::systemStatusBar().removeStatusItem(&self.item) };
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
     }
 }
