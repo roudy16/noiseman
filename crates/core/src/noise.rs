@@ -115,4 +115,38 @@ mod tests {
             assert!(mean.abs() < mean_bound, "{kind:?}: mean {mean}");
         }
     }
+
+    /// The colour itself: power at 500 Hz against 4 kHz, three octaves up, averaged over Hann-windowed 10 ms blocks.
+    #[test]
+    fn spectral_slope() {
+        const SR: usize = 48_000;
+        const BLOCK: usize = 480;
+        const BLOCKS: usize = 4_000;
+        let basis = |hz: f64| -> Vec<(f64, f64)> {
+            let turn = |i: usize, f: f64| std::f64::consts::TAU * f * i as f64;
+            let window = |i| 0.5 - 0.5 * turn(i, 1.0 / BLOCK as f64).cos();
+            (0..BLOCK)
+                .map(|i| turn(i, hz / SR as f64).sin_cos())
+                .enumerate()
+                .map(|(i, (s, c))| (s * window(i), c * window(i)))
+                .collect()
+        };
+        let bases = [basis(500.0), basis(4_000.0)];
+        for (kind, want) in
+            [(Kind::Brown, -6.0), (Kind::Pink, -3.0), (Kind::White, 0.0), (Kind::Blue, 3.0), (Kind::Violet, 6.0)]
+        {
+            let mut n = Noise::new(SR as u32, 0x9E37_79B9_7F4A_7C15);
+            let mut power = [0.0f64; 2];
+            for _ in 0..BLOCKS {
+                let block: [f64; BLOCK] = std::array::from_fn(|_| n.next(kind) as f64);
+                for (p, basis) in power.iter_mut().zip(&bases) {
+                    let (re, im) =
+                        block.iter().zip(basis).fold((0.0, 0.0), |(a, b), (x, (s, c))| (a + x * s, b + x * c));
+                    *p += re * re + im * im;
+                }
+            }
+            let slope = 10.0 * (power[1] / power[0]).log10() / 3.0;
+            assert!((slope - want).abs() <= 0.5, "{kind:?}: {slope:.2} dB/octave, not {want}");
+        }
+    }
 }

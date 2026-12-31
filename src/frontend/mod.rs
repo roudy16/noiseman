@@ -10,6 +10,9 @@ use std::process::ExitCode;
 
 use crate::protocol::Kind;
 
+/// Percent per volume key press in both UIs; `web/site/app.js` has its own copy.
+const VOL_STEP: i32 = 5;
+
 const GREEN: [u8; 3] = [0x4c, 0xae, 0x5a];
 const RED: [u8; 3] = [0xd9, 0x4f, 0x45];
 

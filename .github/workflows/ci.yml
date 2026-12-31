@@ -1,12 +1,14 @@
 # Checks pushes to main and pull requests: on Linux `just ci` (format, lint, tests, web build, size gates; the timing
 # and runtime gates need a quiet machine and a PulseAudio server, so they stay local), on macOS and Windows clippy and
-# the tests (with gui) of the root package and core, which hold the OS-specific code.
+# the tests (with gui) of the root package and core, which hold the OS-specific code. A Linux job also checks that the
+# minimum Rust version still compiles. The Release workflow calls this one, so a tag is published only once it passes.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -35,6 +37,20 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: just ci
+
+  msrv:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Third-party actions pinned to a commit; bump the SHA (and comment) to update.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.89.0 # rust-version in Cargo.toml, not the fixed version above
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --features noiseman/gui --locked
 
   other:
     strategy:

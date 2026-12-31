@@ -11,7 +11,7 @@ mod player;
 mod saved;
 
 use std::fs::{self, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -27,6 +27,8 @@ use player::Player;
 
 /// A stalled client must not stall the player thread for longer than this per reply.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
+/// Far longer than any request; without a limit a client that never ends its line would grow the daemon's memory.
+const MAX_REQUEST: u64 = 1024;
 /// Longer than the quit fade deadline set in `Player::set_muted`.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// From the first unsaved change, so a held volume key writes once a second at most.
@@ -183,7 +185,10 @@ fn accept(listener: UnixListener, tx: Sender<Msg>) {
         match conn {
             Ok(stream) => {
                 let tx = tx.clone();
-                thread::spawn(move || serve_client(stream, tx));
+                // Not `thread::spawn`, whose panic would abort the daemon; the client sees EOF instead.
+                if let Err(e) = thread::Builder::new().spawn(move || serve_client(stream, tx)) {
+                    log!("noiseman: cannot start a client thread: {e}");
+                }
             }
             Err(e) => {
                 log!("noiseman: cannot accept client: {e}");
@@ -200,16 +205,27 @@ fn serve_client(stream: UnixStream, tx: Sender<Msg>) {
         return;
     }
     let stream = Arc::new(stream);
-    for line in BufReader::new(&*stream).lines() {
-        let line = match line {
-            Ok(l) => l,
+    let mut requests = BufReader::new(&*stream);
+    loop {
+        let mut line = String::new();
+        match requests.by_ref().take(MAX_REQUEST).read_line(&mut line) {
+            Ok(0) => return,
+            Ok(n) if n as u64 == MAX_REQUEST && !line.ends_with('\n') => {
+                log!("noiseman: disconnecting a client: request over {MAX_REQUEST} bytes");
+                // Not only by dropping it: a watcher's stream is also held by the player loop.
+                if let Err(e) = stream.shutdown(Shutdown::Both) {
+                    log!("noiseman: cannot disconnect it: {e}");
+                }
+                return;
+            }
+            Ok(_) => {}
             // A client that exits with unread replies resets instead of closing.
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => return,
             Err(e) => {
                 log!("noiseman: cannot read from client: {e}");
                 return;
             }
-        };
+        }
         // `protocol` needs no player state, so it is answered here, like a parse error.
         let reply = match Command::parse(&line) {
             Ok(Command::Protocol) => protocol::protocol_reply(),

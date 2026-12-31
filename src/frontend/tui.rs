@@ -13,6 +13,7 @@ use crossterm::terminal::{
 };
 use crossterm::{execute, queue};
 
+use super::VOL_STEP;
 use super::client::{Client, Sender};
 use crate::platform;
 use crate::protocol::{Command, Kind, State};
@@ -71,9 +72,12 @@ fn exec() -> Result<Option<String>, String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("the terminal UI needs a terminal; try `noiseman play` or `noiseman gui`".into());
     }
-    let Client { mut sender, mut receiver, warning, .. } = Client::connect(true)?;
-    sender.send(Command::Watch)?;
+    let mut client = Client::connect(true)?;
+    let first = client.watch()?;
+    let Client { mut sender, mut receiver, warning, .. } = client;
     let (tx, rx) = mpsc::channel();
+    // Queued, so the loop below draws it like any other state.
+    let _ = tx.send(Ui::Reply(Ok(first)));
     let replies = tx.clone();
     thread::spawn(move || {
         let gone = loop {
@@ -164,8 +168,8 @@ fn action(key: KeyEvent, kind: Option<Kind>) -> Action {
         KeyCode::Char('q') | KeyCode::Esc => Action::Leave,
         KeyCode::Char('s') => Action::Stop,
         KeyCode::Char('m' | ' ') => Action::Send(Command::ToggleMute),
-        KeyCode::Left | KeyCode::Char('-' | 'h') => Action::Send(Command::VolBy(-5)),
-        KeyCode::Right | KeyCode::Char('+' | '=' | 'l') => Action::Send(Command::VolBy(5)),
+        KeyCode::Left | KeyCode::Char('-' | 'h') => Action::Send(Command::VolBy(-VOL_STEP)),
+        KeyCode::Right | KeyCode::Char('+' | '=' | 'l') => Action::Send(Command::VolBy(VOL_STEP)),
         KeyCode::Down | KeyCode::BackTab | KeyCode::Char('j') => cycle(Kind::ALL.len() - 1),
         KeyCode::Up | KeyCode::Tab | KeyCode::Char('k') => cycle(1),
         KeyCode::Char(c) => match c.to_digit(10).map(|n| n as usize) {
