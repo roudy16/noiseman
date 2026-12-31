@@ -114,6 +114,50 @@ fn restart_restores_kind_and_volume() {
     rt.stop_daemon();
 }
 
+#[test]
+fn volume_steps_clamp_and_bad_commands_fail() {
+    let mut rt = Runtime::new();
+    rt.start_muted_daemon();
+    for (args, vol) in [
+        (["vol", "+5"], 55),
+        (["vol", "-10"], 45),
+        (["vol", "150"], 100),
+        (["vol", "+2147483647"], 100),
+        (["vol", "-2147483648"], 0),
+    ] {
+        assert_eq!(rt.run(&args), (Some(0), format!("Brown {vol}% muted\n"), String::new()), "{args:?}");
+    }
+    assert_eq!(rt.run(&["mute"]), (Some(0), "Brown 0% muted\n".into(), String::new()));
+    let bad: [(&[&str], &str); 5] = [
+        (&["vol"], "vol needs a volume"),
+        (&["vol", "loud"], "bad volume"),
+        (&["play", "grey"], "unknown noise kind"),
+        (&["watch"], "unknown command"),
+        (&["frobnicate"], "unknown request"),
+    ];
+    for (args, why) in bad {
+        let (code, stdout, stderr) = rt.run(args);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{args:?}");
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+    }
+    assert_eq!(rt.run(&["status"]), (Some(0), "Brown 0% muted\n".into(), String::new()));
+    rt.stop_daemon();
+}
+
+#[cfg(unix)]
+#[test]
+fn endless_request_is_cut_off() {
+    use std::io::{Read, Write};
+    let mut rt = Runtime::new();
+    rt.start_muted_daemon();
+    let mut client = std::os::unix::net::UnixStream::connect(rt.dir.join("noiseman.sock")).expect("cannot connect");
+    client.set_read_timeout(Some(Duration::from_secs(5))).expect("cannot set the timeout");
+    client.write_all(&[b'x'; 1024]).expect("cannot send");
+    assert_eq!(client.read(&mut [0; 64]).expect("the daemon keeps reading an endless line"), 0);
+    assert_eq!(rt.run(&["status"]).0, Some(0), "the daemon survives");
+    rt.stop_daemon();
+}
+
 #[cfg(unix)]
 #[test]
 fn lock_symlink_is_refused_not_truncated() {

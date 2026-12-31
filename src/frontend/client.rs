@@ -8,13 +8,16 @@ use crate::platform::{self, net::UnixStream};
 use crate::protocol::{self, Command, State};
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
+/// For one request and its reply. Generous, because the player opens the audio device before it answers `unmute`, and
+/// before it answers anything just after starting; connecting to PulseAudio alone may take 2 s.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A connection to the player daemon. The halves are public so a frontend can wait for
 /// pushed states on one thread while sending from another.
 pub struct Client {
     pub sender: Sender,
     pub receiver: Receiver,
-    /// Set when the daemon that was already running speaks an incompatible protocol, or it could not be checked.
+    /// Set when the daemon that was already running speaks an incompatible protocol.
     pub warning: Option<String>,
     /// This connection started the daemon, which plays from the start.
     pub started: bool,
@@ -38,18 +41,21 @@ impl Client {
             }
             Err(e) => return Err(format!("cannot connect to {}: {e}", path.display())),
         };
-        let writer = stream.try_clone().map_err(|e| format!("cannot clone socket: {e}"))?;
-        let mut client =
-            Client { sender: Sender(writer), receiver: Receiver(BufReader::new(stream)), warning: None, started };
-        // One we just started runs this binary. Only a broken connection should fail the command, and the request
-        // that follows reports that by itself.
+        let mut client = Client::over(stream, started, REPLY_TIMEOUT)?;
+        // One we just started runs this binary.
         if !started {
-            client.warning = match client.daemon_protocol() {
-                Ok(line) => protocol_warning(protocol::parse_protocol(&line)),
-                Err(e) => Some(format!("cannot check the player: {e}")),
-            };
+            client.warning = protocol_warning(protocol::parse_protocol(&client.daemon_protocol()?));
         }
         Ok(client)
+    }
+
+    fn over(stream: UnixStream, started: bool, timeout: Duration) -> Result<Client, String> {
+        stream
+            .set_read_timeout(Some(timeout))
+            .and_then(|()| stream.set_write_timeout(Some(timeout)))
+            .map_err(|e| format!("cannot set socket timeouts: {e}"))?;
+        let writer = stream.try_clone().map_err(|e| format!("cannot clone socket: {e}"))?;
+        Ok(Client { sender: Sender(writer), receiver: Receiver(BufReader::new(stream)), warning: None, started })
     }
 
     fn daemon_protocol(&mut self) -> Result<String, String> {
@@ -60,6 +66,14 @@ impl Client {
     pub fn request(&mut self, cmd: Command) -> Result<State, String> {
         self.sender.send(cmd)?;
         self.receiver.recv()?.ok_or("daemon closed the connection")?
+    }
+
+    /// Subscribes to pushed states and returns the current one. From here on reads wait as long as it takes: the
+    /// daemon is silent until something changes.
+    pub fn watch(&mut self) -> Result<State, String> {
+        let state = self.request(Command::Watch)?;
+        self.receiver.0.get_ref().set_read_timeout(None).map_err(|e| format!("cannot clear the read timeout: {e}"))?;
+        Ok(state)
     }
 }
 
@@ -80,6 +94,10 @@ impl Receiver {
         match self.0.read_line(&mut line) {
             Ok(0) => Ok(None),
             Ok(_) => Ok(Some(line.trim_end().to_owned())),
+            // Unix reports a timeout as WouldBlock, Windows as TimedOut.
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                Err("the player is not responding".into())
+            }
             Err(e) => Err(format!("cannot read from daemon: {e}")),
         }
     }
@@ -123,5 +141,28 @@ mod tests {
     fn warns_on_incompatible_protocol() {
         assert_eq!(protocol_warning(protocol::PROTOCOL), None);
         assert!(protocol_warning("99.0.0").is_some_and(|w| w.chars().count() <= 34));
+    }
+
+    #[test]
+    fn silent_daemon_times_out_until_watching() {
+        let dir = std::env::temp_dir().join(format!("nsm-client-{}", process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = platform::net::UnixListener::bind(&path).unwrap();
+        let timeout = Duration::from_millis(100);
+        let mut client = Client::over(UnixStream::connect(&path).unwrap(), false, timeout).unwrap();
+        let mut daemon = listener.incoming().next().unwrap().unwrap();
+        assert_eq!(client.request(Command::Status), Err("the player is not responding".into()));
+
+        daemon.write_all(b"state brown 50 muted\n").unwrap();
+        client.watch().unwrap();
+        let push = thread::spawn(move || {
+            thread::sleep(4 * timeout);
+            daemon.write_all(b"state pink 50 muted\n").unwrap();
+        });
+        let pushed = client.receiver.recv().unwrap().unwrap().unwrap();
+        assert_eq!(pushed.kind, protocol::Kind::Pink);
+        push.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

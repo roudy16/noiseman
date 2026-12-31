@@ -13,6 +13,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use super::VOL_STEP;
 use super::client::{Client, Sender};
 use crate::platform;
 use crate::protocol::{Command, Kind, State};
@@ -588,8 +589,10 @@ impl ApplicationHandler<Event> for App {
                 match logical_key.as_ref() {
                     Key::Character("q") | Key::Named(NamedKey::Escape) if !repeat => return self.close(el),
                     Key::Character("s") if !repeat => return self.quit(el),
-                    Key::Named(NamedKey::ArrowLeft) | Key::Character("h" | "-") => self.send(Command::VolBy(-5)),
-                    Key::Named(NamedKey::ArrowRight) | Key::Character("l" | "+" | "=") => self.send(Command::VolBy(5)),
+                    Key::Named(NamedKey::ArrowLeft) | Key::Character("h" | "-") => self.send(Command::VolBy(-VOL_STEP)),
+                    Key::Named(NamedKey::ArrowRight) | Key::Character("l" | "+" | "=") => {
+                        self.send(Command::VolBy(VOL_STEP))
+                    }
                     Key::Named(NamedKey::Tab) if self.mods.shift_key() => self.send(prev),
                     Key::Named(NamedKey::ArrowUp | NamedKey::Tab) | Key::Character("k") => self.send(next),
                     Key::Named(NamedKey::ArrowDown) | Key::Character("j") => self.send(prev),
@@ -628,12 +631,9 @@ fn exec() -> Result<ExitCode, String> {
     }
     let event_loop = builder.build().map_err(|e| format!("cannot start event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
-    let Client { mut sender, mut receiver, warning, .. } = Client::connect(true)?;
-    let first = match sender.send(Command::Watch).and_then(|()| receiver.recv())? {
-        Some(Ok(s)) => s,
-        Some(Err(e)) => return Err(e),
-        None => return Err("player stopped".into()),
-    };
+    let mut client = Client::connect(true)?;
+    let first = client.watch()?;
+    let Client { sender, mut receiver, warning, .. } = client;
     let replies = proxy.clone();
     thread::spawn(move || {
         let gone = loop {

@@ -80,6 +80,12 @@ mod tests {
         (&client).write_all(b"ping\n").unwrap();
         assert_eq!(echo.join().unwrap(), "ping\n");
 
+        // A daemon that does not answer: reads time out, and wait again once the timeout is cleared.
+        client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let err = from_server.read_line(&mut line).unwrap_err();
+        assert!(matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{err:?}");
+        client.set_read_timeout(None).unwrap();
+
         // A client that stops reading: writes time out instead of blocking the daemon.
         conn.set_write_timeout(Some(Duration::from_millis(100))).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

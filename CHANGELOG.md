@@ -3,6 +3,15 @@
 All notable changes to noiseman. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Commands, the terminal UI and the window no longer hang when the player is stuck: they report "the player is not
+  responding" after 10 seconds.
+- The player survives failing to start a thread for a new client, and disconnects a client that sends an endless line
+  instead of buffering it.
+
 ## [0.1.3] - 2026-11-26
 
 ### Added
@@ -154,6 +163,7 @@ First release.
   and an entry in Settings > Apps). Prebuilt archives, with SHA-256 checksums, also work with `cargo binstall`.
 - A [browser demo](https://roudy16.github.io/noiseman/) that plays the same sound, with nothing to install.
 
+[Unreleased]: https://github.com/roudy16/noiseman/compare/v0.1.3...HEAD
 [0.1.3]: https://github.com/roudy16/noiseman/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/roudy16/noiseman/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roudy16/noiseman/compare/v0.1.0...v0.1.1

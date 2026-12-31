@@ -112,10 +112,10 @@ pub mod net {
     use std::time::Duration;
 
     use windows_sys::Win32::Networking::WinSock::{
-        AF_UNIX, INVALID_SOCKET, SD_BOTH, SD_RECEIVE, SD_SEND, SO_SNDTIMEO, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET,
-        SOCKET_ERROR, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAESHUTDOWN,
-        WSAGetLastError, WSASocketW, WSAStartup, accept, bind, closesocket, connect, listen, recv, send, setsockopt,
-        shutdown,
+        AF_UNIX, INVALID_SOCKET, SD_BOTH, SD_RECEIVE, SD_SEND, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_STREAM, SOCKADDR,
+        SOCKADDR_UN, SOCKET, SOCKET_ERROR, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA,
+        WSAESHUTDOWN, WSAGetLastError, WSASocketW, WSAStartup, accept, bind, closesocket, connect, listen, recv, send,
+        setsockopt, shutdown,
     };
 
     struct Socket(SOCKET);
@@ -205,14 +205,23 @@ pub mod net {
             Ok(UnixStream(self.0.clone()))
         }
 
+        /// A read that times out fails with `TimedOut`.
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.set_timeout(SO_RCVTIMEO, timeout)
+        }
+
         /// A write that times out fails with `TimedOut`.
         pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.set_timeout(SO_SNDTIMEO, timeout)
+        }
+
+        fn set_timeout(&self, option: i32, timeout: Option<Duration>) -> io::Result<()> {
             if timeout == Some(Duration::ZERO) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero timeout"));
             }
             let ms = timeout.map_or(0, |t| t.as_millis().clamp(1, u32::MAX as u128) as u32);
             // SAFETY: a u32 option value, of its own size.
-            check(unsafe { setsockopt(self.0.0, SOL_SOCKET, SO_SNDTIMEO, (&raw const ms).cast(), 4) }).map(drop)
+            check(unsafe { setsockopt(self.0.0, SOL_SOCKET, option, (&raw const ms).cast(), 4) }).map(drop)
         }
 
         pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {

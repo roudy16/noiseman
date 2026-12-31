@@ -57,6 +57,7 @@ The generators, in `crates/core/src/noise.rs`:
 Every kind is normalised to about -18 dBFS RMS, so switching kinds does not change loudness, and clamped to [-1, 1].
 The test checks the level to ±1.5 dB over 10 s of each kind, plus finiteness, bounds and the mean: `|mean| < 0.01`,
 except brown at 0.03, because brown fails the tighter bound for about 10% of seeds (worst seen 0.0152).
+A second test checks each colour's spectral slope between 500 Hz and 4 kHz to ±0.5 dB/octave.
 
 The generator is chosen once per buffer, not per sample (`Voice::fill`), so the inner loop is one kind's generator
 plus a well-predicted branch for the fade. That took brown from about 2.7 to 1.2 ns per sample; the worst kind, blue,
@@ -220,6 +221,6 @@ one minimum for both architectures, where rustc's defaults are 10.12 for x86_64 
   rewriting `src/frontend/gui/` or `src/backend/audio.rs`.
 - Native installers (.msi, .dmg), an .app bundle, code signing, Flatpak, Scoop and winget manifests: add when needed.
   Unsigned binaries downloaded in a browser meet Gatekeeper and SmartScreen; the README says how to get past them.
-- A benchmark harness and per-function test suites. The tests cover where the bugs are likely: noise level and
-  bounds, the fade, the protocol's wire format and the socket contract both OS backends must meet. The DSP gate is
+- A benchmark harness and per-function test suites. The tests cover where the bugs are likely: noise level,
+  bounds and slope, the fade, the protocol's wire format and the socket contract both OS backends must meet. The DSP gate is
   the one benchmark.
