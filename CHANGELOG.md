@@ -3,7 +3,11 @@
 All notable changes to noiseman. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.4] - 2026-12-31
+
+### Changed
+
+- macOS: the menu bar icon's code moved to the current objc2 crates; it should look and behave as before.
 
 ### Fixed
 
@@ -11,6 +15,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   responding" after 10 seconds.
 - The player survives failing to start a thread for a new client, and disconnects a client that sends an endless line
   instead of buffering it.
+
+### Security
+
+- Linux gui build: zbus 5.19.2 and zvariant 5.15.2, which fix RUSTSEC-2026-0724, -0740 and -0741. Another program on the
+  user's D-Bus session could cut the tray icon off or make the window use a lot of memory.
 
 ## [0.1.3] - 2026-11-26
 
@@ -163,7 +172,7 @@ First release.
   and an entry in Settings > Apps). Prebuilt archives, with SHA-256 checksums, also work with `cargo binstall`.
 - A [browser demo](https://roudy16.github.io/noiseman/) that plays the same sound, with nothing to install.
 
-[Unreleased]: https://github.com/roudy16/noiseman/compare/v0.1.3...HEAD
+[0.1.4]: https://github.com/roudy16/noiseman/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/roudy16/noiseman/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/roudy16/noiseman/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roudy16/noiseman/compare/v0.1.0...v0.1.1
