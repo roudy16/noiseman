@@ -144,6 +144,61 @@ fn volume_steps_clamp_and_bad_commands_fail() {
     rt.stop_daemon();
 }
 
+#[test]
+fn failed_save_is_written_on_quit() {
+    let mut rt = Runtime::new();
+    // A file where the state dir belongs, so nothing can be saved (also as root, unlike a read-only dir).
+    let state_dir = rt.dir.join("noiseman");
+    fs::write(&state_dir, "").expect("cannot block the state dir");
+    rt.start_muted_daemon();
+    assert_eq!(rt.run(&["kind", "pink"]), (Some(0), "Pink 50% muted\n".into(), String::new()));
+    rt.wait_for("the save to fail", |rt| {
+        fs::read_to_string(rt.dir.join("daemon.log")).is_ok_and(|log| log.contains("cannot save the kind and volume"))
+    });
+
+    fs::remove_file(&state_dir).expect("cannot unblock the state dir");
+    rt.stop_daemon();
+    let saved = fs::read_to_string(state_dir.join("state")).expect("the change was lost");
+    assert_eq!(saved, "kind pink\nvol 50\n");
+}
+
+/// Counted in /proc, so Linux only; the code under test is the same everywhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_watchers_are_released_while_idle() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let mut rt = Runtime::new();
+    rt.start_muted_daemon();
+    let sock = rt.dir.join("noiseman.sock");
+    let watch = || {
+        let mut stream = UnixStream::connect(&sock).expect("cannot connect");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("cannot set the timeout");
+        stream.write_all(b"watch\n").expect("cannot send");
+        let mut reader = BufReader::new(stream);
+        let mut state = String::new();
+        reader.read_line(&mut state).expect("no reply to watch");
+        assert_eq!(state, "state brown 50 muted\n");
+        reader
+    };
+    let fds = format!("/proc/{}/fd", rt.daemon.as_ref().expect("the daemon runs").id());
+    let open_fds = || fs::read_dir(&fds).expect("cannot list the daemon's fds").count();
+
+    let mut live = watch();
+    let before = open_fds();
+    for _ in 0..20 {
+        drop(watch());
+    }
+    // Nothing changes state meanwhile: a push would drop the closed watchers anyway.
+    rt.wait_for("the closed watchers' fds to go", |_| open_fds() <= before);
+
+    assert_eq!(rt.run(&["vol", "30"]).0, Some(0));
+    let mut pushed = String::new();
+    live.read_line(&mut pushed).expect("the live watcher gets no more states");
+    assert_eq!(pushed, "state brown 30 muted\n");
+    rt.stop_daemon();
+}
+
 #[cfg(unix)]
 #[test]
 fn endless_request_is_cut_off() {

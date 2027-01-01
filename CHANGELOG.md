@@ -3,6 +3,15 @@
 All notable changes to noiseman. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The player no longer keeps a connection open for every window or terminal UI that was closed while nothing changed;
+  enough of them stopped it accepting commands.
+- A kind or volume that could not be saved, for example because the disk was full, is saved at the next change or on
+  quit instead of being lost.
+
 ## [0.1.4] - 2026-12-31
 
 ### Changed

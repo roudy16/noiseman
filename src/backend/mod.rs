@@ -22,7 +22,7 @@ use crate::platform::{
     self,
     net::{UnixListener, UnixStream},
 };
-use crate::protocol::{self, Command, State};
+use crate::protocol::{self, Command, Kind, State};
 use player::Player;
 
 /// A stalled client must not stall the player thread for longer than this per reply.
@@ -37,6 +37,63 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 enum Msg {
     Request(Command, Arc<UnixStream>),
     AudioLost,
+    /// A client thread ended, so its watcher (if any) may be gone.
+    Closed,
+}
+
+/// The kind and volume on disk, and the write that is due for a change to them. A failed write is not retried on a
+/// timer, which would wake a muted, idle daemon every `SAVE_DELAY` for as long as the disk refuses. It is retried on
+/// the next change to a different value, and on quit, so a change is never dropped while it still differs from what
+/// is on disk.
+struct Saver {
+    saved: (Kind, i32),
+    due: Option<Instant>,
+    /// The value whose last write failed; no timer is set for it until the value changes.
+    failed: Option<(Kind, i32)>,
+    failing: bool,
+}
+
+impl Saver {
+    fn new(saved: (Kind, i32)) -> Saver {
+        Saver { saved, due: None, failed: None, failing: false }
+    }
+
+    /// Called after every loop iteration with the current kind and volume.
+    fn update(&mut self, now: Instant, current: (Kind, i32), write: impl FnOnce((Kind, i32)) -> Result<(), String>) {
+        if current == self.saved {
+            self.due = None;
+            self.failed = None;
+        } else if self.due.is_some_and(|t| now >= t) {
+            self.write(current, write);
+        } else if self.due.is_none() && self.failed != Some(current) {
+            self.due = Some(now + SAVE_DELAY);
+        }
+    }
+
+    /// On quit: writes any change still unsaved at once, whether or not its write failed before.
+    fn flush(&mut self, current: (Kind, i32), write: impl FnOnce((Kind, i32)) -> Result<(), String>) {
+        if current != self.saved {
+            self.write(current, write);
+        }
+    }
+
+    fn write(&mut self, current: (Kind, i32), write: impl FnOnce((Kind, i32)) -> Result<(), String>) {
+        self.due = None;
+        match write(current) {
+            Ok(()) => {
+                self.saved = current;
+                self.failed = None;
+                self.failing = false;
+            }
+            Err(e) => {
+                if !self.failing {
+                    log!("noiseman: cannot save the kind and volume: {e}");
+                    self.failing = true;
+                }
+                self.failed = Some(current);
+            }
+        }
+    }
 }
 
 /// Runs the daemon until a `quit` request. Errors only if it cannot start.
@@ -82,23 +139,14 @@ pub fn serve(muted: bool) -> Result<(), String> {
             log!("noiseman: audio lost after the player stopped");
         }
     };
-    let mut saved = saved::load();
-    let mut player = Player::new(Arc::new(on_lost), saved, muted);
+    let loaded = saved::load();
+    let mut player = Player::new(Arc::new(on_lost), loaded, muted);
+    let mut saver = Saver::new(loaded);
     let mut watchers: Vec<Arc<UnixStream>> = Vec::new();
     let mut last = player.state();
-    let mut save_at: Option<Instant> = None;
-    let mut save_failed = false;
-    let mut save = |kind_vol| match saved::save(kind_vol) {
-        Ok(()) => save_failed = false,
-        Err(e) if !save_failed => {
-            log!("noiseman: cannot save the kind and volume: {e}");
-            save_failed = true;
-        }
-        Err(_) => {}
-    };
 
     loop {
-        let msg = match [player.deadline(), save_at].into_iter().flatten().min() {
+        let msg = match [player.deadline(), saver.due].into_iter().flatten().min() {
             Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -116,6 +164,8 @@ pub fn serve(muted: bool) -> Result<(), String> {
                 }
             }
             Ok(Msg::AudioLost) => player.audio_lost(),
+            // Sent after the thread's own handle is dropped, so only the watcher list can still hold the stream.
+            Ok(Msg::Closed) => watchers.retain(|w| Arc::strong_count(w) > 1),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 log!("noiseman: listener thread gone, stopping");
@@ -125,23 +175,13 @@ pub fn serve(muted: bool) -> Result<(), String> {
         let now = Instant::now();
         player.tick(now);
         let state = player.state();
-        if (state.kind, state.vol) == saved {
-            save_at = None;
-        } else if save_at.is_some_and(|t| now >= t) {
-            saved = (state.kind, state.vol);
-            save(saved);
-            save_at = None;
-        } else if save_at.is_none() {
-            save_at = Some(now + SAVE_DELAY);
-        }
+        saver.update(now, (state.kind, state.vol), saved::save);
         if state != last {
             watchers.retain(|w| send(w, &state).is_ok());
             last = state;
         }
     }
-    if save_at.is_some() {
-        save((last.kind, last.vol));
-    }
+    saver.flush((last.kind, last.vol), saved::save);
     if let Err(e) = fs::remove_file(&path) {
         log!("noiseman: cannot remove {}: {e}", path.display());
     }
@@ -200,6 +240,11 @@ fn accept(listener: UnixListener, tx: Sender<Msg>) {
 }
 
 fn serve_client(stream: UnixStream, tx: Sender<Msg>) {
+    session(stream, &tx);
+    let _ = tx.send(Msg::Closed);
+}
+
+fn session(stream: UnixStream, tx: &Sender<Msg>) {
     if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
         log!("noiseman: cannot set client write timeout: {e}");
         return;
@@ -246,6 +291,64 @@ fn serve_client(stream: UnixStream, tx: Sender<Msg>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_is_not_retried_on_a_timer() {
+        let t0 = Instant::now();
+        let mut s = Saver::new((Kind::Brown, 50));
+        let change = (Kind::Pink, 50);
+        s.update(t0, change, |_| panic!("written before the delay"));
+        assert_eq!(s.due, Some(t0 + SAVE_DELAY));
+        let t1 = t0 + SAVE_DELAY;
+        s.update(t1, change, |_| Err("disk full".into()));
+        assert_eq!(s.saved, (Kind::Brown, 50), "a failed write must not count as saved");
+        assert_eq!(s.due, None, "no deadline while the same value keeps failing");
+        // A persistently failing save schedules no wakeups: the loop's deadline stays empty, so a muted idle daemon
+        // sleeps. Any timer retry would call `write` here and panic.
+        for k in 1..=1000 {
+            s.update(t1 + SAVE_DELAY * k, change, |_| panic!("retried on a timer"));
+            assert_eq!(s.due, None);
+        }
+        // A different value is a new change: it gets its own delay, then its own write.
+        let other = (Kind::Pink, 40);
+        let t2 = t1 + SAVE_DELAY * 1001;
+        s.update(t2, other, |_| panic!("not due"));
+        assert_eq!(s.due, Some(t2 + SAVE_DELAY));
+        // Quit writes a still-pending change even though no retry was scheduled for it.
+        let mut written = None;
+        s.flush(change, |kv| {
+            written = Some(kv);
+            Ok(())
+        });
+        assert_eq!(written, Some(change));
+        assert_eq!((s.saved, s.due), (change, None));
+    }
+
+    #[test]
+    fn quit_retries_a_failed_save_once() {
+        let change = (Kind::Pink, 50);
+        let mut s = Saver::new((Kind::Brown, 50));
+        s.failed = Some(change);
+        s.failing = true;
+        let mut attempts = 0;
+        s.flush(change, |_| {
+            attempts += 1;
+            Err("still full".into())
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(s.saved, (Kind::Brown, 50));
+    }
+
+    #[test]
+    fn change_back_to_saved_cancels_the_write() {
+        let t0 = Instant::now();
+        let mut s = Saver::new((Kind::Brown, 50));
+        s.update(t0, (Kind::Pink, 50), |_| panic!("not due"));
+        s.update(t0, (Kind::Brown, 50), |_| panic!("nothing to write"));
+        assert_eq!(s.due, None);
+    }
+
     #[test]
     fn utc() {
         assert_eq!(super::utc(0), "1970-01-01T00:00:00Z");

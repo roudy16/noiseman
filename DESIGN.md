@@ -116,8 +116,11 @@ it starts brown at 50. They live in `state` (`kind pink\nvol 30\n`, plain `std::
 `%LOCALAPPDATA%\noiseman`), not the runtime dir, which a reboot clears. A malformed field falls back to its default
 with one log line; nothing in the file can stop the daemon starting. It is read once at start and replaced atomically
 (a temp file, then a rename) one second after the first unsaved change, so a held volume key writes once a second at
-most, and on quit if a write is pending. The player loop waits with `recv_timeout` only while a write is pending, so a
-muted, idle daemon still makes no wakeups. Mute is not saved: starting the player means wanting sound, and a daemon
+most, and on quit if a write is pending. A failed write (a read-only or full state dir) is logged once and not retried
+on a timer: the next change to a different value or quit tries again. So a daemon that cannot save still makes no
+wakeups while muted and idle, and a change made while the disk refuses is kept in memory until then (a crash before
+that loses it). The player loop waits with `recv_timeout` only while a write is pending, so a muted, idle daemon still
+makes no wakeups. Mute is not saved: starting the player means wanting sound, and a daemon
 that came back muted would look broken. The tests and gates set `$XDG_STATE_HOME` to their own temp dir, as they do
 `$XDG_RUNTIME_DIR`, so they never touch the user's file.
 
