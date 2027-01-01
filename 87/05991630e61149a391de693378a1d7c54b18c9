@@ -1,0 +1,29 @@
+AGENTS.md
+  s_813840b67d0064::t_dbb99211d78c34 57,61
+CHANGELOG.md
+  s_813840b67d0064::t_cc2e71669fcb95 6-14
+DESIGN.md
+  s_813840b67d0064::t_2f8d3a455af655 119-123
+docs/architecture.html
+  s_813840b67d0064::t_4ea0bcf7e0b1ea 261
+src/backend/mod.rs
+  s_813840b67d0064::t_23f58d98478651 25,40-96,142-144,149,167-168,178,184,243-247,294-351
+tests/cli.rs
+  s_813840b67d0064::t_b19e32ca17a470 147-201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8705991630e61149a391de693378a1d7c54b18c9",
+  "prompts": {},
+  "sessions": {
+    "s_813840b67d0064": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08792293-cb10-4cc9-b52b-49479a701849",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Steve Roudebush <roudy@umich.edu>"
+    }
+  }
+}
